@@ -44,6 +44,7 @@ The documented rules use these fields within `settings.rules`:
 | Dual fixing / propagation | `dual_fixing` / `dual_propagation` |
 | Implied-free equalities | `implied_free_equalities` |
 | Redundant-bound removal | `redundant_bounds` |
+| Bound shifting | `bound_shift` |
 
 ## Time, progress, and threads
 

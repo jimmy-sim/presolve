@@ -22,3 +22,4 @@
 - [Dual Propagation](./rules/dual_propagation.md)
 - [Implied-Free Equalities](./rules/implied_free_equalities.md)
 - [Redundant Bounds](./rules/redundant_bounds.md)
+- [Bound Shifting](./rules/bound_shift.md)
