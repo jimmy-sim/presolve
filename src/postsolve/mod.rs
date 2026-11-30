@@ -21,6 +21,16 @@ pub(crate) struct Coordinates {
 pub struct Workspace {
     point: Point,
     slacks: Vec<f64>,
+    original_columns: usize,
+}
+
+impl Workspace {
+    /// Take the primal vector from the last recovery, dropping any auxiliary columns.
+    pub fn into_recovered_x(self) -> Vec<f64> {
+        let mut x = self.point.x;
+        x.truncate(self.original_columns);
+        x
+    }
 }
 
 /// Original-coordinate solution borrowed from a recovery workspace.
@@ -185,6 +195,7 @@ impl Postsolve {
     pub fn workspace(&self) -> Workspace {
         Workspace {
             point: Point::zeros(self.total_columns, self.total_rows),
+            original_columns: self.original_columns,
             slacks: vec![
                 0.;
                 if self.input_conic.is_empty() {
@@ -329,7 +340,7 @@ mod tests {
             },
             input_linear: vec![0, 2],
             input_conic: vec![1, 3],
-            total_columns: 3,
+            total_columns: 4,
             total_rows: 4,
             original_columns: 3,
             direct_slacks: vec![(1, 0), (0, 1)],
@@ -349,6 +360,7 @@ mod tests {
         let mut out = postsolve.solution();
         postsolve.recover_into(point, out.as_mut(), &mut work);
         assert_eq!(out.x, [10., 0., 30.]);
+        assert_eq!(work.into_recovered_x(), out.x);
         assert_eq!(out.y, [1., 3.]);
         assert_eq!(out.z, [4., 0., 6.]);
         assert_eq!(out.conic_dual, [8., 7.]);
