@@ -37,6 +37,7 @@ The documented rules use these fields within `settings.rules`:
 | Fixed variables | `fixed_variables` |
 | Singleton rows / columns | `singleton_rows` / `singleton_columns` |
 | Empty rows / columns | `empty_rows` / `empty_columns` |
+| Quadratic elimination | `quadratic_elimination` (also requires `empty_columns`) |
 | Bound propagation | `bound_propagation` |
 | Doubleton / short equalities | `doubleton_equalities` / `short_equalities` |
 | Parallel rows / columns | `parallel_rows` / `parallel_columns` |
@@ -45,6 +46,7 @@ The documented rules use these fields within `settings.rules`:
 | Implied-free equalities | `implied_free_equalities` |
 | Redundant-bound removal | `redundant_bounds` |
 | Bound shifting | `bound_shift` |
+| LP folding | `lp_folding` |
 
 ## Time, progress, and threads
 
@@ -127,7 +129,7 @@ The search considers only variables without quadratic participation or incident 
 | `dependencies` | Scratch row length 128, basis size 64, work allowance four times constraint nonzeros. |
 | `dual_propagation` | Work allowance four times constraint nonzeros. |
 | `bound_shift` | Fill 64, column length 64, ratio limit `1e4`, work allowance 64 times constraint nonzeros. |
-| `folding` | At most 16 refinement rounds, work allowance 64 times constraint nonzeros plus linear scans. |
+| [`folding`](./rules/lp_folding.md#configuration-and-scheduling) | At most 16 refinement rounds, work allowance 64 times constraint nonzeros plus linear scans. |
 | `sparsification` | Inequality references may introduce auxiliary variables; work allowance `max(8 * (A nonzeros + bound entries), 1024)`. |
 | `convex_dominance` | Require a strictly greater than 5% structural saving before applying a batch. |
 
@@ -135,4 +137,6 @@ The search considers only variables without quadratic participation or incident 
 
 `Settings::aggressive(time_limit)` favors dimensional reduction within the supplied soft budget. It allows unlimited substitution fill and Hessian growth, permits bounded and quadratic equality candidates, raises equality length caps to 16, and uses `Progress::AnyChange`.
 
-It also enables equality dependency detection, dual propagation, and dominated columns including general search. Propagation uses a relative gain of `0.005`, unlimited extra rounds and work, and convex dominance accepts any nonempty saving. Sparsification uses equality references only, introducing no auxiliary activity variables. Execution still defaults to one thread. Every field remains configurable; this preset can spend more time or produce denser reduced objectives.
+The [quadratic-elimination path](./rules/quadratic_elimination.md#applicability-and-numerical-safeguards) still retains its 16-entry candidate limit and forbids net Hessian growth under this preset.
+
+The preset also enables equality dependency detection, dual propagation, and dominated columns including general search. Propagation uses a relative gain of `0.005`, unlimited extra rounds and work, and convex dominance accepts any nonempty saving. Sparsification uses equality references only, introducing no auxiliary activity variables. Execution still defaults to one thread. Every field remains configurable; this preset can spend more time or produce denser reduced objectives.

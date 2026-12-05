@@ -4,7 +4,7 @@ Presolve alternates inexpensive cleanup with broader searches because one reduct
 
 ## Initial LP folding
 
-When enabled and time remains, LP folding runs before ordinary substitutions so that those substitutions do not first break the original symmetry. For eligible linear models without cone blocks, enabled singleton-row elimination first transfers row-encoded bounds to variables. Folding itself excludes quadratic and conic models.
+When enabled and time remains, [LP folding](./rules/lp_folding.md) runs before ordinary substitutions so that those substitutions do not first break the original symmetry. For eligible linear models without cone blocks, enabled singleton-row elimination first transfers row-encoded bounds to variables. Folding itself excludes quadratic and conic models.
 
 ## Cleanup
 
@@ -12,7 +12,7 @@ Cleanup repeats the following order until a pass makes no model edits:
 
 1. Fixed-variable elimination.
 2. Cone simplification, when applicable.
-3. Empty-column elimination, including eligible quadratic elimination.
+3. Empty-column elimination, including eligible [quadratic elimination](./rules/quadratic_elimination.md).
 4. Simple dual fixing.
 5. Singleton-row elimination.
 6. Empty-row elimination.

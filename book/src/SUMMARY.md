@@ -23,3 +23,5 @@
 - [Implied-Free Equalities](./rules/implied_free_equalities.md)
 - [Redundant Bounds](./rules/redundant_bounds.md)
 - [Bound Shifting](./rules/bound_shift.md)
+- [Quadratic Elimination](./rules/quadratic_elimination.md)
+- [LP Folding](./rules/lp_folding.md)

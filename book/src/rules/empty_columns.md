@@ -76,7 +76,7 @@ An unbounded variable with an empty constraint column but quadratic cross terms 
 x_k=-\frac{c_k+\sum_{j\ne k}P_{kj}x_j}{P_{kk}}.
 \\]
 
-This is an affine substitution, not a constant fixing. It requires finite transformed data and respects fill limits without permitting net Hessian growth. Bounded coupled variables are retained by this rule because their minimizing expression can require clipping. See [Settings](../settings.md) for enabling quadratic elimination.
+This is an affine substitution, not a constant fixing. It requires finite transformed data and respects fill limits without permitting net Hessian growth. Bounded coupled variables are retained by this rule because their minimizing expression can require clipping. See [quadratic elimination](./quadratic_elimination.md) for its objective update, candidate limits, and configuration.
 
 ## Recovery
 
