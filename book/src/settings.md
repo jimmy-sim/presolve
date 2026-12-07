@@ -22,11 +22,11 @@ let presolver = Presolver::new(settings).expect("initialize presolver");
 
 | Enabled by default | Disabled by default |
 | --- | --- |
-| Fixed variables, empty rows and columns, quadratic elimination | Dual propagation |
+| Fixed variables, empty rows and columns, quadratic elimination, dual fixing | Dual propagation |
 | Singleton rows and columns, doubleton and short equalities, implied-free equalities | Bound shifting |
 | Bound propagation, redundant-bound removal | Equality dependency detection |
 | Parallel rows and columns | Dominated columns |
-| LP folding, convex dominance, network equalities, sparsification, cone rules | |
+| LP folding, convex dominance, network equalities, sparsification, cone simplification | |
 
 A switch permits a rule to run; eligibility, numerical, work, and time checks can still prevent a reduction. Some families apply only to linear, quadratic, or conic models. See [Rule scheduling](./scheduling.md) for dependencies and ordering.
 
@@ -47,6 +47,11 @@ The documented rules use these fields within `settings.rules`:
 | Redundant-bound removal | `redundant_bounds` |
 | Bound shifting | `bound_shift` |
 | LP folding | `lp_folding` |
+| Convex dominance | `convex_dominance` |
+| Network equalities | `network_equalities` |
+| Equality dependencies | `equality_dependencies` |
+| Sparsification | `sparsification` |
+| Cone simplification | `cones` |
 
 ## Time, progress, and threads
 
@@ -126,12 +131,12 @@ The search considers only variables without quadratic participation or incident 
 
 | Family | Default controls |
 | --- | --- |
-| `dependencies` | Scratch row length 128, basis size 64, work allowance four times constraint nonzeros. |
+| [`dependencies`](./rules/equality_dependencies.md#configuration-and-scheduling) | Scratch row length 128, basis size 64, work allowance four times constraint nonzeros. |
 | `dual_propagation` | Work allowance four times constraint nonzeros. |
 | `bound_shift` | Fill 64, column length 64, ratio limit `1e4`, work allowance 64 times constraint nonzeros. |
 | [`folding`](./rules/lp_folding.md#configuration-and-scheduling) | At most 16 refinement rounds, work allowance 64 times constraint nonzeros plus linear scans. |
-| `sparsification` | Inequality references may introduce auxiliary variables; work allowance `max(8 * (A nonzeros + bound entries), 1024)`. |
-| `convex_dominance` | Require a strictly greater than 5% structural saving before applying a batch. |
+| [`sparsification`](./rules/sparsification.md#configuration-and-scheduling) | Inequality references may introduce auxiliary variables; work allowance `max(8 * (A nonzeros + bound entries), 1024)`. |
+| [`convex_dominance`](./rules/convex_dominance.md#batch-threshold-and-scheduling) | Require a strictly greater than 5% structural saving before applying a batch. |
 
 ## Aggressive preset
 

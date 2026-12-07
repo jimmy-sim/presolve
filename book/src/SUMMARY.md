@@ -25,3 +25,8 @@
 - [Bound Shifting](./rules/bound_shift.md)
 - [Quadratic Elimination](./rules/quadratic_elimination.md)
 - [LP Folding](./rules/lp_folding.md)
+- [Convex Dominance](./rules/convex_dominance.md)
+- [Network Equalities](./rules/network_equalities.md)
+- [Equality Dependencies](./rules/equality_dependencies.md)
+- [Sparsification](./rules/sparsification.md)
+- [Cone Simplification](./rules/cones.md)

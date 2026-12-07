@@ -11,7 +11,7 @@ When enabled and time remains, [LP folding](./rules/lp_folding.md) runs before o
 Cleanup repeats the following order until a pass makes no model edits:
 
 1. Fixed-variable elimination.
-2. Cone simplification, when applicable.
+2. [Cone simplification](./rules/cones.md), when applicable.
 3. Empty-column elimination, including eligible [quadratic elimination](./rules/quadratic_elimination.md).
 4. Simple dual fixing.
 5. Singleton-row elimination.
@@ -59,10 +59,10 @@ Before each extra round, cleanup and enabled singleton-column, implied-free, dou
 
 The default policy measures constraint plus Hessian nonzeros, rather than only the number of variables or rows. Fast phases compare their own before/after sizes. Full cycles compare against the baseline established before the first cycle or after the previous medium phase.
 
-For size \\(N\\) before and \\(N'\\) after, the default requires
+For size \\(N\\) before and \\(N^{\prime}\\) after, the default requires
 
 \\[
-N>0,\qquad N'<(1-0.05)N.
+N>0,\qquad N^{\prime}<(1-0.05)N.
 \\]
 
 The reduction must be strictly greater than 5%. This avoids spending repeated searches on small structural gains and accounts for substitutions that shrink the constraint matrix but densify the Hessian.
@@ -73,14 +73,14 @@ The reduction must be strictly greater than 5%. This avoids spending repeated se
 
 If the time limit has not been reached, the following enabled families run in order:
 
-1. Equality dependency detection.
-2. Sparsification.
+1. [Equality-dependency detection](./rules/equality_dependencies.md).
+2. [Sparsification](./rules/sparsification.md).
 3. Redundant variable-bound removal.
 4. Implied-free equality elimination, revisiting opportunities exposed by removed bounds.
 5. Bound shifting.
 6. A single dual-propagation pass on the final model.
-7. Network equality reductions.
-8. Convex dominance.
+7. [Network-equality elimination](./rules/network_equalities.md).
+8. [Convex-dominance elimination](./rules/convex_dominance.md).
 9. A final parallel-row scan when `final_parallel_scan` and the parallel-row rule are enabled.
 
 These passes do not restart the entire exploration cycle. Successful dependency or sparsification reductions trigger local repetition of cleanup, propagation, and equality substitutions. Successful final implied-free, bound-shift, dual-propagation, network, or parallel-row changes trigger local cleanup and substitutions without another propagation or redundant-bound sweep. Convex dominance triggers cleanup when it changes the model. Local repetition stops when there are no edits or the deadline is observed.
