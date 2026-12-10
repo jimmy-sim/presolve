@@ -111,21 +111,7 @@ impl Model {
             let before = self.work_size();
             let before_revision = self.revision;
             if fast {
-                self.phases.fast += 1;
-                if self.settings.rules.singleton_columns {
-                    self.singleton_columns();
-                }
-                self.cleanup()?;
-                if self.settings.rules.implied_free_equalities {
-                    self.implied_free_equalities(deadline);
-                }
-                if self.settings.rules.doubleton_equalities {
-                    self.doubleton_equalities();
-                }
-                if self.settings.rules.short_equalities {
-                    self.short_equalities(deadline);
-                }
-                self.cleanup()?;
+                self.run_fast_phase(deadline)?;
                 // Repeat fast phases under the selected progress policy,
                 // then try the more expensive medium rules.
                 fast = significant_progress(
@@ -135,33 +121,7 @@ impl Model {
                     before_revision != self.revision,
                 );
             } else {
-                self.phases.medium += 1;
-                if self.settings.rules.bound_propagation {
-                    self.propagate_rounds(deadline)?;
-                }
-                if self.settings.rules.dual_fixing {
-                    self.coupled_dual_fix();
-                }
-                self.cleanup()?;
-                if self.settings.rules.implied_free_equalities {
-                    self.implied_free_equalities(deadline);
-                }
-                if self.settings.rules.short_equalities {
-                    self.short_equalities(deadline);
-                }
-                self.cleanup()?;
-                if self.settings.rules.parallel_rows {
-                    stats.parallel_comparisons += self.parallel_rows(executor)?;
-                }
-                if self.settings.rules.parallel_columns {
-                    stats.parallel_comparisons += self.parallel_columns(executor)?;
-                }
-                if self.settings.rules.dominated_columns
-                    && self.settings.dominated_columns.general_search
-                {
-                    self.dominated_columns()?;
-                }
-                self.cleanup()?;
+                self.run_medium_phase(deadline, executor, &mut stats)?;
                 let after = self.work_size();
                 if !significant_progress(
                     self.settings.progress,
@@ -189,6 +149,72 @@ impl Model {
                 fast = true;
             }
         }
+        self.run_final_passes(deadline, executor, &mut stats)?;
+        Ok(stats)
+    }
+
+    /// Apply cheap substitutions, with cleanup between the rule groups.
+    fn run_fast_phase(&mut self, deadline: Instant) -> Result<(), Certificate> {
+        self.phases.fast += 1;
+        if self.settings.rules.singleton_columns {
+            self.singleton_columns();
+        }
+        self.cleanup()?;
+        if self.settings.rules.implied_free_equalities {
+            self.implied_free_equalities(deadline);
+        }
+        if self.settings.rules.doubleton_equalities {
+            self.doubleton_equalities();
+        }
+        if self.settings.rules.short_equalities {
+            self.short_equalities(deadline);
+        }
+        self.cleanup()?;
+        Ok(())
+    }
+
+    /// Search broader row and column relations before checking cycle progress.
+    fn run_medium_phase(
+        &mut self,
+        deadline: Instant,
+        executor: &Executor,
+        stats: &mut Stats,
+    ) -> Result<(), Certificate> {
+        self.phases.medium += 1;
+        if self.settings.rules.bound_propagation {
+            self.propagate_rounds(deadline)?;
+        }
+        if self.settings.rules.dual_fixing {
+            self.coupled_dual_fix();
+        }
+        self.cleanup()?;
+        if self.settings.rules.implied_free_equalities {
+            self.implied_free_equalities(deadline);
+        }
+        if self.settings.rules.short_equalities {
+            self.short_equalities(deadline);
+        }
+        self.cleanup()?;
+        if self.settings.rules.parallel_rows {
+            stats.parallel_comparisons += self.parallel_rows(executor)?;
+        }
+        if self.settings.rules.parallel_columns {
+            stats.parallel_comparisons += self.parallel_columns(executor)?;
+        }
+        if self.settings.rules.dominated_columns && self.settings.dominated_columns.general_search {
+            self.dominated_columns()?;
+        }
+        self.cleanup()?;
+        Ok(())
+    }
+
+    /// Run the final families in order, processing their local consequences.
+    fn run_final_passes(
+        &mut self,
+        deadline: Instant,
+        executor: &Executor,
+        stats: &mut Stats,
+    ) -> Result<(), Certificate> {
         if !stats.time_limit && self.settings.rules.equality_dependencies {
             if self.equality_dependencies(deadline)? > 0 {
                 self.sparsify_cleanup(deadline)?;
@@ -261,7 +287,7 @@ impl Model {
             }
             stats.time_limit = Instant::now() >= deadline;
         }
-        Ok(stats)
+        Ok(())
     }
 
     /// Bounds can expose rules without immediately shrinking the matrix.

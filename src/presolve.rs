@@ -107,12 +107,14 @@ fn presolve_owned(
         reductions: Reductions::default(),
         phases: Phases::default(),
     };
-    let phases = model.run(budget.saturating_sub(start.elapsed()), executor);
+    // Run reductions with the remaining budget and collect their statistics.
+    let run_result = model.run(budget.saturating_sub(start.elapsed()), executor);
     stats.equalities = model.equality_stats;
     stats.reductions = std::mem::take(&mut model.reductions);
     stats.phases = model.phases;
     stats.quadratic_changed = model.objective.p.revision != 0;
-    let outcome = match phases {
+    // Convert normal completion or a certificate into the public outcome.
+    let outcome = match run_result {
         Err(certificate) => {
             // Domains can have been deleted; use the caller's original row tags.
             let original = OriginalMap {
@@ -138,9 +140,9 @@ fn presolve_owned(
                 Recovery::Solution => unreachable!(),
             }
         }
-        Ok(phases) => {
-            stats.parallel_comparisons = phases.parallel_comparisons;
-            stats.time_limit_reached |= phases.time_limit;
+        Ok(run_stats) => {
+            stats.parallel_comparisons = run_stats.parallel_comparisons;
+            stats.time_limit_reached |= run_stats.time_limit;
             finish(model, problem, input_rows, free_bounds, before, &mut stats)
         }
     };
