@@ -2,13 +2,14 @@
 use crate::{
     executor::Executor,
     matrix::linked::LinkedMatrix,
-    model::{Model, RowDomain, tape::Recovery},
+    model::{
+        Model, RowDomain,
+        tape::{Certificate, Recovery},
+    },
     postsolve::{Coordinates, OriginalMap, Postsolve, PrimalCertificate, SolutionRef},
     problem::{Bounds, Cone, Constraint, Problem, row_indices},
-    result::{
-        Outcome, Phases, PresolveResult, ReducedProblem, Reductions, Size, Stats,
-        UnboundednessCertificate,
-    },
+    result::{Outcome, PresolveResult, ReducedProblem, Size, Stats, UnboundednessCertificate},
+    rules::Stats as RunStats,
     settings::Settings,
 };
 use std::sync::Arc;
@@ -75,77 +76,42 @@ fn presolve_owned(
     executor: &Executor,
     start: Instant,
 ) -> PresolveResult {
-    let n = problem.c.len();
-    let free_bounds = problem.variable_bounds.is_empty();
-    // The caller's row tags, kept for certificates and the postsolve map
-    // after domains have been deleted.
-    let input_rows = row_indices(&problem.rows);
+    // Preserve the input layout for certificates and postsolve.
+    let original_columns = problem.variable_count();
+    let implicit_bounds = problem.variable_bounds.is_empty();
+    let (linear_rows, conic_rows) = row_indices(&problem.rows);
+
     let budget = settings.time_limit.min(MAX_BUDGET);
     let mut model = working_model(&mut problem, settings, start, budget);
-    let before = if input_rows.1.is_empty() {
-        // Every column is alive, every row linear, and the arena stores no
-        // explicit zeros, so the walk in `size` would reproduce these counts.
-        Size {
-            variables: n,
-            linear_rows: model.rows.len(),
-            conic_rows: 0,
-            a_nonzeros: model.a.nnz(),
-            g_nonzeros: 0,
-            p_nonzeros: model.objective.p.nnz(),
-        }
-    } else {
-        size(&model)
-    };
-    let mut stats = Stats {
-        equalities: Default::default(),
-        elapsed: Duration::ZERO,
-        time_limit_reached: false,
-        before,
-        after: Some(before),
-        parallel_comparisons: 0,
-        quadratic_changed: false,
-        reductions: Reductions::default(),
-        phases: Phases::default(),
-    };
-    // Run reductions with the remaining budget and collect their statistics.
-    let run_result = model.run(budget.saturating_sub(start.elapsed()), executor);
-    stats.equalities = model.equality_stats;
-    stats.reductions = std::mem::take(&mut model.reductions);
-    stats.phases = model.phases;
-    stats.quadratic_changed = model.objective.p.revision != 0;
-    // Convert normal completion or a certificate into the public outcome.
-    let outcome = match run_result {
+    let before = initial_size(&model, conic_rows.is_empty());
+
+    let remaining = budget.saturating_sub(start.elapsed());
+    let (run_stats, certified) = match model.run(remaining, executor) {
+        Ok(run_stats) => (run_stats, None),
         Err(certificate) => {
-            // Domains can have been deleted; use the caller's original row tags.
             let original = OriginalMap {
-                columns: n,
-                linear: &input_rows.0,
-                conic: &input_rows.1,
+                columns: original_columns,
+                linear: &linear_rows,
+                conic: &conic_rows,
             };
-            match certificate.mode {
-                Recovery::PrimalInfeasibility => {
-                    stats.after = None;
-                    let (y, z, conic_dual) = original.gather_dual(&certificate.point);
-                    Outcome::Infeasible(PrimalCertificate { y, z, conic_dual })
-                }
-                Recovery::DualInfeasibility => match feasible_point(&model) {
-                    Some(mut point) => {
-                        stats.after = None;
-                        point.truncate(n);
-                        let ray = original.gather(certificate.point, Vec::new()).x;
-                        Outcome::Unbounded(UnboundednessCertificate { point, ray })
-                    }
-                    None => finish(model, problem, input_rows, free_bounds, before, &mut stats),
-                },
-                Recovery::Solution => unreachable!(),
-            }
-        }
-        Ok(run_stats) => {
-            stats.parallel_comparisons = run_stats.parallel_comparisons;
-            stats.time_limit_reached |= run_stats.time_limit;
-            finish(model, problem, input_rows, free_bounds, before, &mut stats)
+            let outcome = certificate_outcome(certificate, &model, original);
+            // A certificate ends the run without returning scheduler statistics.
+            (RunStats::default(), outcome)
         }
     };
+
+    let mut stats = collect_stats(&mut model, before, run_stats);
+    let outcome = match certified {
+        Some(outcome) => outcome,
+        None => finish(
+            model,
+            problem,
+            (linear_rows, conic_rows),
+            implicit_bounds,
+            &mut stats,
+        ),
+    };
+
     stats.elapsed = start.elapsed();
     stats.time_limit_reached |= stats.elapsed >= settings.time_limit;
     PresolveResult { outcome, stats }
@@ -158,7 +124,6 @@ fn working_model(
     start: Instant,
     budget: Duration,
 ) -> Model {
-    let n = problem.c.len();
     let rows = problem
         .rows
         .iter()
@@ -168,7 +133,7 @@ fn working_model(
         })
         .collect();
     let bounds = if problem.variable_bounds.is_empty() {
-        vec![Bounds::FREE; n]
+        vec![Bounds::FREE; problem.variable_count()]
     } else {
         std::mem::take(&mut problem.variable_bounds)
     };
@@ -181,32 +146,65 @@ fn working_model(
     model
 }
 
+/// Express a recovered certificate in the caller's coordinates. An improving
+/// ray alone cannot prove unboundedness, so fall back to finishing the model
+/// if we cannot verify a feasible point.
+fn certificate_outcome(
+    certificate: Certificate,
+    model: &Model,
+    original: OriginalMap<'_>,
+) -> Option<Outcome> {
+    match certificate.mode {
+        Recovery::PrimalInfeasibility => {
+            let (y, z, conic_dual) = original.gather_dual(&certificate.point);
+            Some(Outcome::Infeasible(PrimalCertificate { y, z, conic_dual }))
+        }
+        Recovery::DualInfeasibility => {
+            let mut point = feasible_point(model)?;
+            point.truncate(original.columns);
+            let ray = original.gather(certificate.point, Vec::new()).x;
+            Some(Outcome::Unbounded(UnboundednessCertificate { point, ray }))
+        }
+        Recovery::Solution => unreachable!(),
+    }
+}
+
+/// Collect model counters even when a certificate stopped the scheduler.
+fn collect_stats(model: &mut Model, before: Size, run: RunStats) -> Stats {
+    Stats {
+        equalities: model.equality_stats,
+        elapsed: Duration::ZERO,
+        time_limit_reached: run.time_limit,
+        before,
+        after: None, // Set by finish unless a certificate ends presolve.
+        parallel_comparisons: run.parallel_comparisons,
+        quadratic_changed: model.objective.p.revision != 0,
+        reductions: std::mem::take(&mut model.reductions),
+        phases: model.phases,
+    }
+}
+
 /// Hand the input back untouched, or pack the reduced model.
 fn finish(
     model: Model,
     problem: Problem,
     input_rows: (Vec<usize>, Vec<usize>),
-    free_bounds: bool,
-    before: Size,
+    implicit_bounds: bool,
     stats: &mut Stats,
 ) -> Outcome {
-    // With no edits this equals `before`, so both paths report the same size.
-    stats.after = Some(if model.revision == 0 {
-        before
-    } else {
-        size(&model)
-    });
     if model.revision == 0 {
-        unchanged(model, problem, free_bounds)
+        stats.after = Some(stats.before);
+        unchanged(model, problem, implicit_bounds)
     } else {
-        pack(model, problem, input_rows, before)
+        stats.after = Some(size(&model));
+        pack(model, problem, input_rows, stats.before)
     }
 }
 
 /// Return the input allocations; empty input bounds stay empty.
-fn unchanged(model: Model, mut problem: Problem, free_bounds: bool) -> Outcome {
+fn unchanged(model: Model, mut problem: Problem, implicit_bounds: bool) -> Outcome {
     problem.c = model.objective.c;
-    if !free_bounds {
+    if !implicit_bounds {
         problem.variable_bounds = model.bounds;
     }
     Outcome::Unchanged(problem)
@@ -251,6 +249,22 @@ fn feasible_point(model: &Model) -> Option<Vec<f64>> {
     model.postsolve.recover(&mut p, Recovery::Solution);
     // Auxiliary columns are appended; the caller truncates to input dimensions.
     Some(p.x)
+}
+
+/// Before reductions, every column is alive. Only conic inputs require a
+/// row scan to count linear and conic nonzeros separately.
+fn initial_size(model: &Model, all_rows_linear: bool) -> Size {
+    if !all_rows_linear {
+        return size(model);
+    }
+    Size {
+        variables: model.objective.c.len(),
+        linear_rows: model.rows.len(),
+        conic_rows: 0,
+        a_nonzeros: model.a.nnz(),
+        g_nonzeros: 0,
+        p_nonzeros: model.objective.p.nnz(),
+    }
 }
 
 fn size(model: &Model) -> Size {

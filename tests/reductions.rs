@@ -113,6 +113,41 @@ fn relaxed_bounds_are_counted_without_a_tape_record() {
 }
 
 #[test]
+fn an_improving_ray_requires_a_feasible_point_to_certify_unboundedness() {
+    // Minimize -x subject to 0 = rhs. Enable only empty columns so the
+    // empty-row rule cannot independently certify infeasibility.
+    let presolver = Presolver::new(Settings {
+        rules: Rules {
+            empty_columns: true,
+            ..Rules::none()
+        },
+        ..Settings::default()
+    })
+    .unwrap();
+    let problem = |rhs| Problem {
+        p: None,
+        c: vec![-1.0],
+        c0: 0.0,
+        a: CscMatrix::zeros(1, 1).unwrap(),
+        rows: vec![Constraint::Linear(Bounds::fixed(rhs))],
+        variable_bounds: vec![],
+        cones: vec![],
+    };
+
+    let feasible = presolver.presolve(problem(0.0));
+    let Outcome::Unbounded(certificate) = feasible.outcome else {
+        panic!("expected a feasible point and an improving ray")
+    };
+    assert_eq!(certificate.point, [0.0]);
+    assert_eq!(certificate.ray, [1.0]);
+    assert_eq!(feasible.stats.after, None);
+
+    let inconsistent = presolver.presolve(problem(1.0));
+    assert!(matches!(inconsistent.outcome, Outcome::Unchanged(_)));
+    assert_eq!(inconsistent.stats.after, Some(inconsistent.stats.before));
+}
+
+#[test]
 fn an_unlimited_time_budget_does_not_overflow() {
     let settings = Settings {
         time_limit: Duration::MAX,
