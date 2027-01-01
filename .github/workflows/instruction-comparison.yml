@@ -1,0 +1,50 @@
+name: Instruction comparison
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Before commit
+        required: true
+        default: '3859bbf76b28d3d14b0dc53eab696cc6b472addc'
+      head:
+        description: After commit
+        required: true
+        default: '65cb5f17ce214820218e7888f1b2dec2139964cb'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Instructions (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: head
+          ref: ${{ inputs.head }}
+      - uses: actions/checkout@v7
+        with:
+          path: base
+          ref: ${{ inputs.base }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y valgrind jq
+      - name: Compare instruction counts
+        run: |
+          set +e
+          head/benchmark/compare-instructions.sh base head results
+          status=$?
+          if [ -f results/summary.md ]; then
+            cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: instruction-counts-${{ matrix.os }}
+          path: results/
