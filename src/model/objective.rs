@@ -3,7 +3,7 @@
 //! Sparse quadratic objective updates under affine transformations.
 //! Every affine substitution applies P' = T^T P T, c' = T^T(c+P d).
 
-use crate::matrix::sparse::{Coefficient, Entries, SymmetricMatrix};
+use crate::matrix::sparse::{BatchScratch, Coefficient, Entries, SymmetricMatrix};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug)]
@@ -44,7 +44,12 @@ pub(crate) struct Scratch {
     slope_indices: Vec<usize>,
     linear: Entries,
     quadratic: Vec<(usize, usize, f64)>,
+    // Preserve the new-entry-first application order when using one pass.
+    existing_quadratic: Vec<(usize, usize, f64)>,
     values: Vec<(Coefficient, f64)>,
+    batch: BatchScratch,
+    #[cfg(test)]
+    pair_visits: usize,
 }
 impl Scratch {
     fn clear(&mut self) {
@@ -53,7 +58,12 @@ impl Scratch {
         self.slope_indices.clear();
         self.linear.clear();
         self.quadratic.clear();
+        self.existing_quadratic.clear();
         self.values.clear();
+        #[cfg(test)]
+        {
+            self.pair_visits = 0;
+        }
     }
 }
 
@@ -173,6 +183,10 @@ impl Objective {
                     let (j, l, missing) = ($j, $l, $missing);
                     'update: {
                         visits += 1;
+                        #[cfg(test)]
+                        {
+                            scratch.pair_visits += 1;
+                        }
                         if visits.is_multiple_of(1024)
                             && deadline.is_some_and(|d| Instant::now() >= d)
                         {
@@ -188,7 +202,7 @@ impl Objective {
                         let (old, coefficient) = row.advance_to_entry(b.column);
                         // Each unordered candidate occurs once in each pass. Reject
                         // excessive fill before staging updates to existing positions.
-                        if (old == 0.0) != missing {
+                        if missing.is_some_and(|missing| (old == 0.0) != missing) {
                             break 'update Ok(());
                         }
                         let value = old
@@ -212,6 +226,8 @@ impl Objective {
                                 && let Some(coefficient) = coefficient
                             {
                                 scratch.values.push((coefficient, value));
+                            } else if missing.is_none() && old != 0.0 {
+                                scratch.existing_quadratic.push((a.column, b.column, value));
                             } else {
                                 scratch.quadratic.push((a.column, b.column, value));
                             }
@@ -220,7 +236,20 @@ impl Objective {
                     }
                 }};
             }
-            for missing in [true, false] {
+            // At most m*m full symmetric entries can be added among m affected
+            // columns. If the budget covers that bound, one pass is enough.
+            // Otherwise reject excessive fill before staging existing entries.
+            let fill_cannot_bind = scratch
+                .affected
+                .len()
+                .checked_mul(scratch.affected.len())
+                .is_some_and(|upper_bound| max_fill >= upper_bound);
+            let passes: &[Option<bool>] = if fill_cannot_bind {
+                &[None]
+            } else {
+                &[Some(true), Some(false)]
+            };
+            for &missing in passes {
                 for (j, a) in scratch.affected.iter().enumerate() {
                     let use_slopes = a.curvature != 0.0 || (diagonal != 0.0 && a.has_slope);
                     let use_curvature = a.has_slope;
@@ -243,6 +272,9 @@ impl Objective {
                     }
                 }
             }
+            scratch
+                .quadratic
+                .extend_from_slice(&scratch.existing_quadratic);
             if !allow_growth && added > removed {
                 return Err(SubstitutionFailure::HessianGrowth);
             }
@@ -257,9 +289,7 @@ impl Objective {
             for &(j, c) in &scratch.linear {
                 self.c[j] = c;
             }
-            for &(j, l, p) in &scratch.quadratic {
-                self.p.set(j, l, p);
-            }
+            self.p.apply_changes(&scratch.quadratic, &mut scratch.batch);
             self.constant = constant;
             Ok(gradient)
         })();
@@ -304,6 +334,68 @@ impl Objective {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nonbinding_fill_visits_pairs_once_and_matches_the_bounded_path() {
+        let n = 12;
+        let component = |j: usize| {
+            if j == 0 || !j.is_multiple_of(3) {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let mut original = Objective {
+            p: SymmetricMatrix::from_upper_columns(n, |j| {
+                (0..=j).map(move |i| (i, component(i) * component(j) + f64::from(i == j)))
+            }),
+            c: (0..n).map(|j| j as f64 / 4.0).collect(),
+            constant: 3.0,
+            scratch: Default::default(),
+        };
+        let slopes: Vec<_> = (1..n)
+            .map(|j| {
+                (
+                    j,
+                    match j % 4 {
+                        1 => -1.0,
+                        2 => 0.0,
+                        3 => 0.25,
+                        _ => 0.5,
+                    },
+                )
+            })
+            .collect();
+        let mut bounded = original.clone();
+        let mut generous = original.clone();
+        let gradient = original
+            .try_substitute(0, 2.0, &slopes, usize::MAX, true, None)
+            .unwrap();
+        let bounded_gradient = bounded
+            .try_substitute(0, 2.0, &slopes, (n - 1) * (n - 1) - 1, true, None)
+            .unwrap();
+        generous
+            .try_substitute(0, 2.0, &slopes, usize::MAX - 32, true, None)
+            .unwrap();
+        assert_eq!(original.scratch.pair_visits, (n - 1) * n / 2);
+        assert_eq!(
+            bounded.scratch.pair_visits,
+            2 * original.scratch.pair_visits
+        );
+        assert_eq!(generous.scratch.pair_visits, original.scratch.pair_visits);
+        assert!(!original.scratch.existing_quadratic.is_empty());
+        assert_eq!(original.scratch.quadratic, bounded.scratch.quadratic);
+        assert_eq!(original.c, bounded.c);
+        assert_eq!(original.constant, bounded.constant);
+        assert_eq!(original.p.nnz(), bounded.p.nnz());
+        assert_eq!(original.p.revision, bounded.p.revision);
+        assert_eq!(gradient.constant, bounded_gradient.constant);
+        assert_eq!(gradient.terms, bounded_gradient.terms);
+        for row in 0..n {
+            assert_eq!(original.p.row(row).to_vec(), bounded.p.row(row).to_vec());
+            assert_eq!(original.p.row(row).to_vec(), generous.p.row(row).to_vec());
+        }
+    }
 
     #[test]
     #[allow(clippy::needless_range_loop)] // Dense reference algebra uses explicit matrix indices.
