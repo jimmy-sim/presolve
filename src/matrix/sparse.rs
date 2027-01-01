@@ -7,6 +7,8 @@ use crate::matrix::CscMatrix;
 
 pub(crate) type Entries = Vec<(usize, f64)>;
 const NONE: u32 = u32::MAX;
+/// Small row edits use insertion directly; larger groups merge the row once.
+const MIN_BATCH_EDITS: usize = 4;
 
 /// Valid until a structural edit removes or renumbers coefficient slots.
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +33,13 @@ const EMPTY_LINK: Link = Link {
     column: NONE,
     coefficient: NONE,
 };
+
+/// Reused storage for symmetric row edits and a merged adjacency list.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BatchScratch {
+    changes: Vec<(usize, Link)>,
+    merged: Vec<Link>,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct SymmetricMatrix {
@@ -305,6 +314,152 @@ impl SymmetricMatrix {
         self.revision += updates.len();
     }
 
+    /// Apply distinct unordered coefficient updates. Each pair must occur at
+    /// most once, including its transpose. Existing coefficient handles may
+    /// be invalidated, as with repeated calls to `set`.
+    pub fn apply_changes(&mut self, updates: &[(usize, usize, f64)], scratch: &mut BatchScratch) {
+        if updates.len() < MIN_BATCH_EDITS {
+            for &(row, column, value) in updates {
+                self.set(row, column, value);
+            }
+            return;
+        }
+        scratch.changes.clear();
+        for &(row, column, value) in updates {
+            assert!(value.is_finite());
+            if row == column {
+                let old = self.diagonal(row);
+                if old != value {
+                    if self.diagonal.is_empty() {
+                        self.diagonal.resize(self.slots.len(), 0.0);
+                    }
+                    self.diagonal[row] = value;
+                    self.nnz += usize::from(old == 0.0);
+                    self.nnz -= usize::from(value == 0.0);
+                    self.revision += 1;
+                }
+                continue;
+            }
+            let id = match self.search(row, column) {
+                Ok(at) => {
+                    let id = self.entries[self.slots[row].start + at].coefficient;
+                    if self.values[id as usize] == value {
+                        continue;
+                    }
+                    self.revision += 1;
+                    if value != 0.0 {
+                        self.values[id as usize] = value;
+                        continue;
+                    }
+                    self.release(id);
+                    self.nnz -= 2;
+                    NONE
+                }
+                Err(_) => {
+                    if value == 0.0 {
+                        continue;
+                    }
+                    let id = if self.free != NONE {
+                        let id = self.free;
+                        self.free = self.values[id as usize].to_bits() as u32;
+                        self.free_count -= 1;
+                        self.values[id as usize] = value;
+                        id
+                    } else {
+                        let id =
+                            u32::try_from(self.values.len()).expect("Hessian exceeds u32 storage");
+                        assert_ne!(id, NONE);
+                        self.values.push(value);
+                        id
+                    };
+                    self.nnz += 2;
+                    self.revision += 1;
+                    id
+                }
+            };
+            scratch.changes.push((
+                row,
+                Link {
+                    column: column as u32,
+                    coefficient: id,
+                },
+            ));
+            scratch.changes.push((
+                column,
+                Link {
+                    column: row as u32,
+                    coefficient: id,
+                },
+            ));
+        }
+        scratch
+            .changes
+            .sort_unstable_by_key(|&(row, link)| (row, link.column));
+        let mut begin = 0;
+        while begin < scratch.changes.len() {
+            let row = scratch.changes[begin].0;
+            let end = begin + scratch.changes[begin..].partition_point(|&(r, _)| r == row);
+            let edits = &scratch.changes[begin..end];
+            debug_assert!(edits.windows(2).all(|w| w[0].1.column < w[1].1.column));
+            if edits.len() < MIN_BATCH_EDITS {
+                for &(_, edit) in edits {
+                    if edit.coefficient == NONE {
+                        let at = self.search(row, edit.column as usize).unwrap();
+                        self.remove_entry(row, at);
+                    } else {
+                        let at = self.search(row, edit.column as usize).unwrap_err();
+                        self.insert_entry(row, at, edit);
+                    }
+                }
+                begin = end;
+                continue;
+            }
+            let slot = self.slots[row];
+            let old = &self.entries[slot.start..slot.start + slot.len as usize];
+            scratch.merged.clear();
+            let mut at = 0;
+            for &(_, edit) in edits {
+                while at < old.len() && old[at].column < edit.column {
+                    scratch.merged.push(old[at]);
+                    at += 1;
+                }
+                if at < old.len() && old[at].column == edit.column {
+                    at += 1;
+                }
+                if edit.coefficient != NONE {
+                    scratch.merged.push(edit);
+                }
+            }
+            scratch.merged.extend_from_slice(&old[at..]);
+            let len = u32::try_from(scratch.merged.len()).expect("Hessian exceeds u32 storage");
+            if len <= slot.capacity {
+                self.entries[slot.start..slot.start + len as usize]
+                    .copy_from_slice(&scratch.merged);
+                self.slots[row].len = len;
+            } else {
+                let mut capacity = slot.capacity.saturating_mul(2).max(4);
+                while capacity < len {
+                    capacity = capacity.saturating_mul(2);
+                }
+                let start = self.entries.len();
+                self.entries.reserve(capacity as usize);
+                self.entries.extend_from_slice(&scratch.merged);
+                self.entries.resize(start + capacity as usize, EMPTY_LINK);
+                self.slots[row] = Slot {
+                    start,
+                    len,
+                    capacity,
+                };
+                self.dead += slot.capacity as usize;
+                // Reclaim old row blocks before later rows can grow the arena.
+                self.compact_if_fragmented();
+            }
+            begin = end;
+        }
+        self.compact_if_fragmented();
+        self.compact_values_if_fragmented();
+    }
+
     pub fn set(&mut self, row: usize, column: usize, value: f64) {
         assert!(value.is_finite());
         if row == column {
@@ -484,6 +639,102 @@ impl SymmetricMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hybrid_edits_match_set_at_the_row_threshold() {
+        let n = 64;
+        for count in [
+            MIN_BATCH_EDITS - 1,
+            MIN_BATCH_EDITS,
+            MIN_BATCH_EDITS + 1,
+            16,
+        ] {
+            let mut scalar = SymmetricMatrix::zeros(n);
+            let mut hybrid = scalar.clone();
+            let mut scratch = BatchScratch::default();
+            // One row receives many edits, while each transposed row receives
+            // only one. Exercise both strategies in the same batch.
+            for value in [2.0, 0.0, -3.0, -3.0, 0.0] {
+                let updates: Vec<_> = (1..=count).rev().map(|j| (0, j, value)).collect();
+                for &(row, column, value) in &updates {
+                    scalar.set(row, column, value);
+                }
+                hybrid.apply_changes(&updates, &mut scratch);
+                assert_eq!(scalar.nnz(), hybrid.nnz());
+                assert_eq!(scalar.revision, hybrid.revision);
+                for row in 0..n {
+                    assert_eq!(scalar.row(row).to_vec(), hybrid.row(row).to_vec());
+                }
+                let order: Vec<_> = (0..n).collect();
+                let packed = hybrid.pack_upper(&order, &order);
+                for j in 0..n {
+                    let expected: Entries =
+                        scalar.column(j).iter().filter(|&(i, _)| i <= j).collect();
+                    assert_eq!(packed.as_ref().column(j).collect::<Entries>(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn batch_updates_match_individual_updates_through_growth_and_cancellation() {
+        let n = 48;
+        let mut individual = SymmetricMatrix::zeros(n);
+        let mut batch = individual.clone();
+        let mut scratch = BatchScratch::default();
+        let mut seed = 37u64;
+        for round in 0..36 {
+            let mut changes = Vec::new();
+            for row in 0..n {
+                for column in row..n {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    if !seed.is_multiple_of(5) && round % 9 != 0 {
+                        continue;
+                    }
+                    let value = if round % 9 == 0 || seed.is_multiple_of(3) {
+                        0.0
+                    } else {
+                        (seed % 19) as f64 - 9.0
+                    };
+                    // Include lower-triangle input and different update orders.
+                    changes.push(if seed & 1 == 0 {
+                        (row, column, value)
+                    } else {
+                        (column, row, value)
+                    });
+                }
+            }
+            if round % 2 == 0 {
+                changes.reverse();
+            }
+            for &(row, column, value) in &changes {
+                individual.set(row, column, value);
+            }
+            batch.apply_changes(&changes, &mut scratch);
+            assert_eq!(batch.nnz(), individual.nnz());
+            assert_eq!(batch.revision, individual.revision);
+            for row in 0..n {
+                assert_eq!(batch.row(row).to_vec(), individual.row(row).to_vec());
+            }
+            // Follow the batch with ordinary updates and variable deletion.
+            let removed = round % n;
+            individual.remove_variable(removed);
+            batch.remove_variable(removed);
+            individual.set(removed, (removed + 1) % n, 2.0);
+            batch.set(removed, (removed + 1) % n, 2.0);
+        }
+        for changes in [vec![], vec![(0, 0, 4.0)], vec![(0, 1, 0.0)]] {
+            for &(row, column, value) in &changes {
+                individual.set(row, column, value);
+            }
+            batch.apply_changes(&changes, &mut scratch);
+            assert_eq!(batch.nnz(), individual.nnz());
+            assert_eq!(batch.revision, individual.revision);
+            for row in 0..n {
+                assert_eq!(batch.row(row).to_vec(), individual.row(row).to_vec());
+            }
+        }
+    }
 
     #[test]
     fn shared_coefficients_survive_recycling_compaction_and_packing() {

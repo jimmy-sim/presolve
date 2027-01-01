@@ -3,7 +3,7 @@
 //! Sparse quadratic objective updates under affine transformations.
 //! Every affine substitution applies P' = T^T P T, c' = T^T(c+P d).
 
-use crate::matrix::sparse::{Coefficient, Entries, SymmetricMatrix};
+use crate::matrix::sparse::{BatchScratch, Coefficient, Entries, SymmetricMatrix};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug)]
@@ -45,6 +45,7 @@ pub(crate) struct Scratch {
     linear: Entries,
     quadratic: Vec<(usize, usize, f64)>,
     values: Vec<(Coefficient, f64)>,
+    batch: BatchScratch,
 }
 impl Scratch {
     fn clear(&mut self) {
@@ -257,9 +258,7 @@ impl Objective {
             for &(j, c) in &scratch.linear {
                 self.c[j] = c;
             }
-            for &(j, l, p) in &scratch.quadratic {
-                self.p.set(j, l, p);
-            }
+            self.p.apply_changes(&scratch.quadratic, &mut scratch.batch);
             self.constant = constant;
             Ok(gradient)
         })();
